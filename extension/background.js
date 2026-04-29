@@ -1,31 +1,22 @@
 /**
- * background.js — Service Worker for Badge Updates
+ * background.js — Service Worker for Tab Out
  *
- * Chrome's "always-on" background script for Tab Out.
- * Its only job: keep the toolbar badge showing the current open tab count.
- *
- * Since we no longer have a server, we query chrome.tabs directly.
- * The badge counts real web tabs (skipping chrome:// and extension pages).
- *
- * Color coding gives a quick at-a-glance health signal:
- *   Green  (#3d7a4a) → 1–10 tabs  (focused, manageable)
- *   Amber  (#b8892e) → 11–20 tabs (getting busy)
- *   Red    (#b35a5a) → 21+ tabs   (time to cull!)
+ * Features:
+ * 1. Badge count updates (existing)
+ * 2. Capture tab screenshots and summaries
+ * 3. Track tab inactive time for visual aging
  */
 
-// ─── Badge updater ────────────────────────────────────────────────────────────
+// ─── Badge updater ─────────────────────────────────────────────────────────────
 
 /**
  * updateBadge()
  *
  * Counts open real-web tabs and updates the extension's toolbar badge.
- * "Real" tabs = not chrome://, not extension pages, not about:blank.
  */
 async function updateBadge() {
   try {
     const tabs = await chrome.tabs.query({});
-
-    // Only count actual web pages — skip browser internals and extension pages
     const count = tabs.filter(t => {
       const url = t.url || '';
       return (
@@ -37,57 +28,111 @@ async function updateBadge() {
       );
     }).length;
 
-    // Don't show "0" — an empty badge is cleaner
     await chrome.action.setBadgeText({ text: count > 0 ? String(count) : '' });
 
     if (count === 0) return;
 
-    // Pick badge color based on workload level
     let color;
-    if (count <= 10) {
-      color = '#3d7a4a'; // Green — you're in control
-    } else if (count <= 20) {
-      color = '#b8892e'; // Amber — things are piling up
-    } else {
-      color = '#b35a5a'; // Red — time to focus and close some tabs
-    }
+    if (count <= 10) color = '#3d7a4a';
+    else if (count <= 20) color = '#b8892e';
+    else color = '#b35a5a';
 
     await chrome.action.setBadgeBackgroundColor({ color });
-
   } catch {
-    // If something goes wrong, clear the badge rather than show stale data
     chrome.action.setBadgeText({ text: '' });
   }
 }
 
-// ─── Event listeners ──────────────────────────────────────────────────────────
+// ─── Tab Meta Storage ───────────────────────────────────────────────────────────
 
-// Update badge when the extension is first installed
-chrome.runtime.onInstalled.addListener(() => {
+const TAB_META_PREFIX = 'tabMeta_';
+
+async function saveTabMeta(tabId, data) {
+  const key = TAB_META_PREFIX + tabId;
+  const storage = {};
+  storage[key] = {
+    tabId,
+    ...data,
+    lastInactiveTime: Date.now()
+  };
+  await chrome.storage.local.set(storage);
+}
+
+async function deleteTabMeta(tabId) {
+  const key = TAB_META_PREFIX + tabId;
+  await chrome.storage.local.remove(key);
+}
+
+// ─── Capture Handler ───────────────────────────────────────────────────────────
+
+chrome.runtime.onMessage.addListener(async (message, sender, sendResponse) => {
+  if (message.type === 'REQUEST_CAPTURE' && sender.tab && sender.tab.id) {
+    try {
+      const tabId = sender.tab.id;
+      
+      let thumbnail = null;
+      try {
+        thumbnail = await chrome.tabs.captureVisibleTab(sender.tab.windowId, {
+          format: 'jpeg',
+          quality: 15
+        });
+      } catch (captureErr) {
+        console.log('[tab-out] Screenshot capture skipped:', captureErr.message);
+      }
+
+      await saveTabMeta(tabId, {
+        url: sender.tab.url,
+        title: sender.tab.title,
+        summary: message.summary,
+        thumbnail
+      });
+    } catch (err) {
+      console.error('[tab-out] Failed to save tab meta:', err);
+    }
+  }
+  sendResponse && sendResponse({});
+  return true;
+});
+
+// ─── Tab Event Listeners ───────────────────────────────────────────────────────
+
+// Track when tabs become inactive
+let previousActiveTabId = null;
+
+chrome.tabs.onActivated.addListener(async (activeInfo) => {
+  if (previousActiveTabId !== null) {
+    try {
+      const key = TAB_META_PREFIX + previousActiveTabId;
+      const result = await chrome.storage.local.get(key);
+      if (result[key]) {
+        result[key].lastInactiveTime = Date.now();
+        const update = {};
+        update[key] = result[key];
+        await chrome.storage.local.set(update);
+      }
+    } catch (err) {
+      console.error('[tab-out] Failed to update inactive time:', err);
+    }
+  }
+  previousActiveTabId = activeInfo.tabId;
   updateBadge();
 });
 
-// Update badge when Chrome starts up
-chrome.runtime.onStartup.addListener(() => {
+// Cleanup when tab is removed
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  try {
+    await deleteTabMeta(tabId);
+  } catch (err) {
+    console.error('[tab-out] Failed to delete tab meta:', err);
+  }
   updateBadge();
 });
 
-// Update badge whenever a tab is opened
-chrome.tabs.onCreated.addListener(() => {
-  updateBadge();
-});
+// Update badge on other tab events
+chrome.runtime.onInstalled.addListener(updateBadge);
+chrome.runtime.onStartup.addListener(updateBadge);
+chrome.tabs.onCreated.addListener(updateBadge);
+chrome.tabs.onUpdated.addListener(updateBadge);
 
-// Update badge whenever a tab is closed
-chrome.tabs.onRemoved.addListener(() => {
-  updateBadge();
-});
-
-// Update badge when a tab's URL changes (e.g. navigating to/from chrome://)
-chrome.tabs.onUpdated.addListener(() => {
-  updateBadge();
-});
-
-// ─── Initial run ─────────────────────────────────────────────────────────────
-
-// Run once immediately when the service worker first loads
+// Initial run
 updateBadge();
