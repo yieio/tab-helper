@@ -6,6 +6,127 @@
 
 
 /* ----------------------------------------------------------------
+   TIME DISTRIBUTION HELPERS
+   ---------------------------------------------------------------- */
+
+const TIME_COLORS = [
+  '#c8713a', '#5a7a62', '#5a6b7a', '#b35a5a',
+  '#8aaa92', '#8a9baa', '#d4b896', '#e8a070'
+];
+
+function getTodayKey() {
+  const today = new Date();
+  return `time_stats_${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+}
+
+function formatDuration(ms) {
+  const minutes = Math.floor(ms / 60000);
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+
+  if (hours > 0) {
+    if (remainingMinutes > 0) {
+      return `${hours}h ${remainingMinutes}m`;
+    }
+    return `${hours}h`;
+  }
+  return `${remainingMinutes}m`;
+}
+
+function generateInsight(stats) {
+  const entries = Object.entries(stats).sort((a, b) => b[1] - a[1]);
+  const totalMs = Object.values(stats).reduce((sum, val) => sum + val, 0);
+
+  if (totalMs === 0) {
+    return "☕ No browsing history today, start your focus time!";
+  }
+
+  const topDomain = entries[0][0];
+  const topDuration = entries[0][1];
+  const topPercent = Math.round((topDuration / totalMs) * 100);
+
+  const totalHours = Math.floor(totalMs / 3600000);
+  const totalMinutes = Math.floor((totalMs % 3600000) / 60000);
+  let totalStr = '';
+  if (totalHours > 0) {
+    totalStr = `${totalHours} hour${totalHours !== 1 ? 's' : ''}`;
+    if (totalMinutes > 0) {
+      totalStr += ` ${totalMinutes} minute${totalMinutes !== 1 ? 's' : ''}`;
+    }
+  } else {
+    totalStr = `${totalMinutes} minute${totalMinutes !== 1 ? 's' : ''}`;
+  }
+
+  const insights = [
+    `☕ Great job! You've been browsing for ${totalStr} today, spending the most time on ${friendlyDomain(topDomain)}.`,
+    `⏰ Today you spent ${formatDuration(topDuration)} on ${friendlyDomain(topDomain)}, which is ${topPercent}% of your browsing time.`,
+    `📊 Today's focus time: ${totalStr}, ${friendlyDomain(topDomain)} is your time sink (${topPercent}%).`,
+    `🌟 What a day! You've browsed for ${totalStr}, and ${friendlyDomain(topDomain)} takes the lead.`
+  ];
+
+  return insights[Math.floor(Math.random() * insights.length)];
+}
+
+async function renderTimeDistribution() {
+  const key = getTodayKey();
+  const result = await chrome.storage.local.get(key);
+  const stats = result[key] || {};
+
+  // 过滤掉小于1分钟的时间
+  const filteredStats = {};
+  Object.entries(stats).forEach(([domain, ms]) => {
+    if (ms >= 60000) { // 至少1分钟
+      filteredStats[domain] = ms;
+    }
+  });
+
+  const insightEl = document.getElementById('time-insight');
+  const colorBarEl = document.getElementById('color-bar');
+  const colorBarContainer = document.getElementById('color-bar-container');
+  const tooltipEl = document.getElementById('color-bar-tooltip');
+
+  // 渲染箴言
+  insightEl.textContent = generateInsight(filteredStats);
+
+  // 渲染彩色进度条
+  const entries = Object.entries(filteredStats).sort((a, b) => b[1] - a[1]);
+  const totalMs = Object.values(filteredStats).reduce((sum, val) => sum + val, 0);
+
+  if (totalMs === 0) {
+    colorBarEl.innerHTML = '';
+    colorBarEl.style.display = 'none';
+    return;
+  }
+
+  colorBarEl.style.display = 'flex';
+
+  let segmentsHtml = '';
+  entries.forEach(([domain, ms], index) => {
+    const percent = (ms / totalMs) * 100;
+    const color = TIME_COLORS[index % TIME_COLORS.length];
+    segmentsHtml += `<div class="color-segment" data-domain="${domain}" data-duration="${ms}" style="width: ${percent}%; background-color: ${color};"></div>`;
+  });
+
+  colorBarEl.innerHTML = segmentsHtml;
+
+  // 添加悬停效果
+  const segments = colorBarEl.querySelectorAll('.color-segment');
+  segments.forEach(segment => {
+    segment.addEventListener('mouseenter', (e) => {
+      const domain = e.target.dataset.domain;
+      const duration = parseInt(e.target.dataset.duration);
+      tooltipEl.innerHTML = `<strong>${friendlyDomain(domain)}</strong>: ${formatDuration(duration)}`;
+      tooltipEl.style.display = 'block';
+    });
+
+    segment.addEventListener('mouseleave', () => {
+      tooltipEl.style.display = 'none';
+    });
+  });
+}
+
+
+/* ----------------------------------------------------------------
    CHROME TABS — Direct API Access
    ---------------------------------------------------------------- */
 
@@ -19,12 +140,13 @@ async function fetchOpenTabs() {
 
     const tabs = await chrome.tabs.query({});
     openTabs = tabs.map(t => ({
-      id:       t.id,
-      url:      t.url,
-      title:    t.title,
-      windowId: t.windowId,
-      active:   t.active,
-      isTabOut: t.url === newtabUrl || t.url === 'chrome://newtab/',
+      id:           t.id,
+      url:          t.url,
+      title:        t.title,
+      windowId:     t.windowId,
+      active:       t.active,
+      lastAccessed: t.lastAccessed || 0, // 保存Chrome的lastAccessed
+      isTabOut:     t.url === newtabUrl || t.url === 'chrome://newtab/',
     }));
   } catch {
     openTabs = [];
@@ -422,6 +544,47 @@ function friendlyDomain(hostname) {
   return clean.split('.').map(part => capitalize(part)).join(' ');
 }
 
+function getBaseDomain(hostname) {
+  if (!hostname) return '';
+  
+  // 特殊处理已知的常见子域名
+  if (hostname === 'local-files') return hostname;
+  
+  // 处理常见的二级域名
+  const secondLevelTlds = [
+    '.co.uk', '.co.jp', '.com.br', '.com.au', '.co.nz', '.co.za',
+    '.net.au', '.org.au', '.gov.uk', '.ac.uk', '.me.uk',
+    '.com.cn', '.net.cn', '.org.cn', '.gov.cn', '.ac.cn',
+    '.com.hk', '.net.hk', '.org.hk', '.com.tw', '.net.tw', '.org.tw'
+  ];
+  
+  let baseDomain = hostname;
+  let hasTld = false;
+  
+  // 先检查二级域名
+  for (const tld of secondLevelTlds) {
+    if (hostname.endsWith(tld)) {
+      const withoutTld = hostname.slice(0, -tld.length);
+      const parts = withoutTld.split('.');
+      baseDomain = (parts.length > 0 ? parts[parts.length - 1] : '') + tld;
+      hasTld = true;
+      break;
+    }
+  }
+  
+  // 如果不是二级域名，处理普通域名
+  if (!hasTld) {
+    const parts = hostname.split('.');
+    if (parts.length > 2) {
+      // 有多个部分，取最后两个部分作为主域名
+      baseDomain = parts.slice(-2).join('.');
+    }
+    // 否则，直接返回 hostname
+  }
+  
+  return baseDomain;
+}
+
 function capitalize(str) {
   if (!str) return '';
   return str.charAt(0).toUpperCase() + str.slice(1);
@@ -532,11 +695,11 @@ function formatInactiveTime(lastInactiveTime) {
   const diffHours = Math.floor(diffMs / 3600000);
   const diffDays = Math.floor(diffMs / 86400000);
 
-  if (diffMins < 2) return '刚刚';
-  if (diffMins < 60) return `${diffMins}分钟前`;
-  if (diffHours < 24) return `${diffHours}小时前`;
-  if (diffDays === 1) return '半天未看';
-  return `${diffDays}天前`;
+  if (diffMins < 2) return 'just now';
+  if (diffMins < 60) return `${diffMins} min ago`;
+  if (diffHours < 24) return `${diffHours} hr${diffHours !== 1 ? 's' : ''} ago`;
+  if (diffDays === 1) return 'half a day ago';
+  return `${diffDays} day${diffDays !== 1 ? 's' : ''} ago`;
 }
 
 
@@ -630,20 +793,56 @@ function renderTabCard(tab, urlCount) {
   const inactiveLabel = meta.lastInactiveTime ? formatInactiveTime(meta.lastInactiveTime) : '';
 
   return `
-    <div class="tab-card ${agingClass}" data-tab-url="${safeUrl}" data-tab-id="${tab.id}">
-      ${inactiveLabel ? `<div class="tab-time-label">${inactiveLabel}</div>` : ''}
-      <button class="tab-close-btn" data-action="close-single-tab" data-tab-url="${safeUrl}" title="Close">
-        ${ICONS.close}
-      </button>
+    <div class="tab-card clickable ${agingClass}" data-action="focus-tab" data-tab-url="${safeUrl}" data-tab-id="${tab.id}">
+      <div class="tab-top-bar">
+        ${inactiveLabel ? `<div class="tab-time-label">${inactiveLabel}</div>` : ''}
+        <div class="tab-card-actions">
+          <button class="tab-save-btn" data-action="defer-single-tab" data-tab-url="${safeUrl}" data-tab-title="${safeTitle}" title="Save for later">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M17.593 3.322c1.1.128 1.907 1.077 1.907 2.185V21L12 17.25 4.5 21V5.507c0-1.108.806-2.057 1.907-2.185a48.507 48.507 0 0 1 11.186 0Z" /></svg>
+          </button>
+          <button class="tab-close-btn" data-action="close-single-tab" data-tab-url="${safeUrl}" title="Close">
+            ${ICONS.close}
+          </button>
+        </div>
+      </div>
+      ${meta.thumbnail ? `<div class="tab-thumbnail" style="background-image:url('${meta.thumbnail}')"></div>` : ''}
       <div class="tab-header">
         ${faviconUrl ? `<img class="tab-favicon" src="${faviconUrl}" alt="" onerror="this.style.display='none'">` : ''}
         <span class="tab-title">${label}${dupeTag}</span>
       </div>
-      ${meta.thumbnail ? `<div class="tab-thumbnail" style="background-image:url('${meta.thumbnail}')"></div>` : ''}
       ${meta.summary ? `<div class="tab-summary">${meta.summary}</div>` : ''}
     </div>`;
 }
 
+
+/* ----------------------------------------------------------------
+   Small thumbnail tab item renderer
+   ---------------------------------------------------------------- */
+function renderSmallThumbnailTab(tab, urlCount) {
+  const meta = tabMetaCache[tab.id] || {};
+  const label = cleanTitle(smartTitle(stripTitleNoise(tab.title || ''), tab.url), '');
+  const safeUrl = (tab.url || '').replace(/"/g, '&quot;');
+  const safeTitle = label.replace(/"/g, '&quot;');
+  let domain = '';
+  try { domain = new URL(tab.url).hostname; } catch {}
+  const faviconUrl = domain ? `https://www.google.com/s2/favicons?domain=${domain}&sz=16` : '';
+  const dupeTag = urlCount > 1 ? `<span class="chip-dupe-badge">(${urlCount}x)</span>` : '';
+  
+  return `
+    <div class="small-thumbnail-tab clickable" data-action="focus-tab" data-tab-url="${safeUrl}">
+      ${faviconUrl ? `<img class="small-favicon" src="${faviconUrl}" alt="" onerror="this.style.display='none'">` : ''}
+      <span class="small-tab-title">${label}${dupeTag}</span>
+      <div class="tab-card-actions">
+        <button class="tab-save-btn" data-action="defer-single-tab" data-tab-url="${safeUrl}" data-tab-title="${safeTitle}" title="Save for later">
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M17.593 3.322c1.1.128 1.907 1.077 1.907 2.185V21L12 17.25 4.5 21V5.507c0-1.108.806-2.057 1.907-2.185a48.507 48.507 0 0 1 11.186 0Z" /></svg>
+        </button>
+        <button class="tab-close-btn" data-action="close-single-tab" data-tab-url="${safeUrl}" title="Close">
+          ${ICONS.close}
+        </button>
+      </div>
+      ${meta.thumbnail ? `<div class="thumbnail-tooltip"><div class="tooltip-thumbnail" style="background-image:url('${meta.thumbnail}')"></div></div>` : ''}
+    </div>`;
+}
 
 /* ----------------------------------------------------------------
    DOMAIN CARD RENDERER (Updated)
@@ -653,6 +852,23 @@ function renderDomainCard(group) {
   const tabCount = tabs.length;
   const isLanding = group.domain === '__landing-pages__';
   const stableId = 'domain-' + group.domain.replace(/[^a-z0-9]/g, '-');
+  
+  // 从 originalHostnames 中选择最合适的 hostname 用于显示
+  let displayHostname = group.domain;
+  if (group.originalHostnames && group.originalHostnames.size > 0) {
+    const hostnames = Array.from(group.originalHostnames);
+    // 优先选择不带子域名的或 www. 开头的，因为它们通常有更好的友好显示名称
+    for (const h of hostnames) {
+      if (!h.includes('.') || h.startsWith('www.')) {
+        displayHostname = h;
+        break;
+      }
+    }
+    // 如果找不到，就用第一个
+    if (displayHostname === group.domain) {
+      displayHostname = hostnames[0];
+    }
+  }
 
   const urlCounts = {};
   for (const tab of tabs) urlCounts[tab.url] = (urlCounts[tab.url] || 0) + 1;
@@ -667,11 +883,22 @@ function renderDomainCard(group) {
   const uniqueTabs = [];
   for (const tab of tabs) { if (!seen.has(tab.url)) { seen.add(tab.url); uniqueTabs.push(tab); } }
 
-  const visibleTabs = uniqueTabs.slice(0, 8);
-  const extraCount = uniqueTabs.length - visibleTabs.length;
-
-  const tabCards = visibleTabs.map(tab => renderTabCard(tab, urlCounts[tab.url])).join('')
-    + (extraCount > 0 ? buildOverflowChips(uniqueTabs.slice(8), urlCounts) : '');
+  let tabsHtml = '';
+  
+  if (uniqueTabs.length > 0) {
+    // Render first (latest) tab as large card
+    tabsHtml += renderTabCard(uniqueTabs[0], urlCounts[uniqueTabs[0].url]);
+    
+    // Render remaining tabs as small thumbnails
+    if (uniqueTabs.length > 1) {
+      const remainingTabs = uniqueTabs.slice(1);
+      tabsHtml += `<div class="small-thumbnails-list">`;
+      for (const tab of remainingTabs) {
+        tabsHtml += renderSmallThumbnailTab(tab, urlCounts[tab.url]);
+      }
+      tabsHtml += `</div>`;
+    }
+  }
 
   let actionsHtml = `<button class="action-btn close-tabs" data-action="close-domain-tabs" data-domain-id="${stableId}">${ICONS.close} Close all ${tabCount} tab${tabCount !== 1 ? 's' : ''}</button>`;
 
@@ -685,10 +912,10 @@ function renderDomainCard(group) {
       <div class="status-bar"></div>
       <div class="mission-content">
         <div class="mission-top">
-          <span class="mission-name">${isLanding ? 'Homepages' : (group.label || friendlyDomain(group.domain))}</span>
+          <span class="mission-name">${isLanding ? 'Homepages' : (group.label || friendlyDomain(displayHostname))}</span>
           ${tabBadge}${dupeBadge}
         </div>
-        <div class="mission-tabs">${tabCards}</div>
+        <div class="mission-tabs">${tabsHtml}</div>
         <div class="actions">${actionsHtml}</div>
       </div>
       <div class="mission-meta">
@@ -830,6 +1057,29 @@ async function renderStaticDashboard() {
     } catch { return null; }
   }
 
+  // Helper function to get tab time (use lastInactiveTime from meta if available, otherwise Chrome's lastAccessed)
+  const getTabTime = (tab) => {
+    // 如果标签是活动的，返回当前时间（最新）
+    if (tab.active) {
+      return Date.now();
+    }
+    const meta = tabMetaCache[tab.id];
+    // 优先用我们自己记录的lastInactiveTime
+    if (meta && meta.lastInactiveTime) {
+      return meta.lastInactiveTime;
+    }
+    // 如果Chrome的lastAccessed存在，用它（注意：Chrome的lastAccessed是微秒，要除以1000）
+    if (tab.lastAccessed) {
+      // Chrome的lastAccessed可能是微秒，检查一下是否大于某个阈值
+      // 如果大于 1e12，说明是微秒，转换成毫秒
+      const lastAccessedMs = tab.lastAccessed > 1e12 ? tab.lastAccessed / 1000 : tab.lastAccessed;
+      return lastAccessedMs;
+    }
+    // 最后的回退：很早的时间
+    return 0;
+  };
+
+  // Sort tabs within each domain by time (latest first)
   for (const tab of realTabs) {
     try {
       if (isLandingPage(tab.url)) { landingTabs.push(tab); continue; }
@@ -846,10 +1096,22 @@ async function renderStaticDashboard() {
       else { hostname = new URL(tab.url).hostname; }
       if (!hostname) continue;
 
-      if (!groupMap[hostname]) groupMap[hostname] = { domain: hostname, tabs: [] };
-      groupMap[hostname].tabs.push(tab);
+      const baseDomain = getBaseDomain(hostname);
+      
+      if (!groupMap[baseDomain]) {
+        groupMap[baseDomain] = { domain: baseDomain, originalHostnames: new Set(), tabs: [] };
+      }
+      groupMap[baseDomain].originalHostnames.add(hostname);
+      groupMap[baseDomain].tabs.push(tab);
     } catch {}
   }
+
+  // Sort each group's tabs by time (latest first)
+  for (const key in groupMap) {
+    groupMap[key].tabs.sort((a, b) => getTabTime(b) - getTabTime(a));
+  }
+  // Sort landing tabs as well
+  landingTabs.sort((a, b) => getTabTime(b) - getTabTime(a));
 
   if (landingTabs.length > 0) {
     groupMap['__landing-pages__'] = { domain: '__landing-pages__', tabs: landingTabs };
@@ -863,17 +1125,31 @@ async function renderStaticDashboard() {
     return landingSuffixes.some(s => domain.endsWith(s));
   }
 
-  domainGroups = Object.values(groupMap).sort((a, b) => {
-    const aIsLanding = a.domain === '__landing-pages__';
-    const bIsLanding = b.domain === '__landing-pages__';
-    if (aIsLanding !== bIsLanding) return aIsLanding ? -1 : 1;
+  // Helper function to get the latest time from a group
+  const getGroupLatestTime = (group) => {
+    if (!group.tabs || group.tabs.length === 0) return 0;
+    // Since tabs are already sorted by time, first tab is latest
+    const firstTab = group.tabs[0];
+    return getTabTime(firstTab);
+  };
+ 
 
-    const aIsPriority = isLandingDomain(a.domain);
-    const bIsPriority = isLandingDomain(b.domain);
+  domainGroups = Object.values(groupMap).sort((a, b) => {
+    // 不再强制让landing pages排第一，全部按时间排序
+    // Sort by latest tab time (newest first)
+    const aLatest = getGroupLatestTime(a);
+    const bLatest = getGroupLatestTime(b);
+    if (aLatest !== bLatest) return bLatest - aLatest;
+
+    // Fallback: if times are same, sort by priority (landing domain优先)
+    const aIsPriority = a.domain === '__landing-pages__' || isLandingDomain(a.domain);
+    const bIsPriority = b.domain === '__landing-pages__' || isLandingDomain(b.domain);
     if (aIsPriority !== bIsPriority) return aIsPriority ? -1 : 1;
 
+    // Final fallback: sort by number of tabs
     return b.tabs.length - a.tabs.length;
   });
+ 
 
   const openTabsSection = document.getElementById('openTabsSection');
   const openTabsMissionsEl = document.getElementById('openTabsMissions');
@@ -889,7 +1165,7 @@ async function renderStaticDashboard() {
     openTabsSection.style.display = 'none';
   }
 
-  const statTabs = document.getElementById('statTabs');
+  const statTabs = document.getElementById('stat-tabs');
   if (statTabs) statTabs.textContent = openTabs.length;
 
   checkTabOutDupes();
@@ -898,12 +1174,74 @@ async function renderStaticDashboard() {
 
 async function renderDashboard() {
   await renderStaticDashboard();
+  await renderTimeDistribution();
 }
 
 
 /* ----------------------------------------------------------------
    EVENT HANDLERS
    ---------------------------------------------------------------- */
+function updateCardStats(card) {
+  if (!card) return;
+
+  const missionTabs = card.querySelector('.mission-tabs');
+  const missionPages = card.querySelector('.mission-pages');
+  
+  let tabCount = 0;
+  
+  if (missionTabs) {
+    const tabCards = missionTabs.querySelectorAll('.tab-card:not(.closing)');
+    const smallThumbnailTabs = missionTabs.querySelectorAll('.small-thumbnail-tab:not(.closing)');
+    tabCount = tabCards.length + smallThumbnailTabs.length;
+  } else if (missionPages) {
+    const pageChips = missionPages.querySelectorAll('.page-chip[data-action="focus-tab"]:not(.closing)');
+    tabCount = pageChips.length;
+  }
+
+  // 更新 "x tabs open"
+  const openTabsBadge = card.querySelector('.open-tabs-badge');
+  if (openTabsBadge) {
+    openTabsBadge.innerHTML = `${ICONS.tabs} ${tabCount} tab${tabCount !== 1 ? 's' : ''} open`;
+  }
+
+  // 更新 "Close all x tabs"
+  const closeAllBtn = card.querySelector('.action-btn.close-tabs');
+  if (closeAllBtn) {
+    closeAllBtn.innerHTML = `${ICONS.close} Close all ${tabCount} tab${tabCount !== 1 ? 's' : ''}`;
+  }
+
+  // 更新卡片右侧的数字
+  const missionMeta = card.querySelector('.mission-meta');
+  if (missionMeta) {
+    const pageCount = missionMeta.querySelector('.mission-page-count');
+    if (pageCount) pageCount.textContent = tabCount;
+  }
+
+  // 如果没有标签了，移除整个卡片
+  if (tabCount === 0) {
+    animateCardOut(card);
+  }
+
+  // 更新顶部的总数量
+  updateTotalStats();
+}
+
+function updateTotalStats() {
+  const realTabs = getRealTabs();
+  
+  // 更新 "x domains · Close all y tabs"
+  const openTabsSectionCount = document.getElementById('openTabsSectionCount');
+  const missionCards = document.querySelectorAll('.mission-card:not(.closing)');
+  
+  if (openTabsSectionCount) {
+    openTabsSectionCount.innerHTML = `${missionCards.length} domain${missionCards.length !== 1 ? 's' : ''} &nbsp;&middot;&nbsp; <button class="action-btn close-tabs" data-action="close-all-open-tabs" style="font-size:11px;padding:3px 10px;">${ICONS.close} Close all ${realTabs.length} tab${realTabs.length !== 1 ? 's' : ''}</button>`;
+  }
+
+  // 更新统计数字
+  const statTabs = document.getElementById('statTabs');
+  if (statTabs) statTabs.textContent = openTabs.length;
+}
+
 document.addEventListener('click', async (e) => {
   const actionEl = e.target.closest('[data-action]');
   if (!actionEl) return;
@@ -951,6 +1289,10 @@ document.addEventListener('click', async (e) => {
 
     const chip = actionEl.closest('.page-chip');
     const tabCard = actionEl.closest('.tab-card');
+    const smallThumbnailTab = actionEl.closest('.small-thumbnail-tab');
+
+    // 获取父容器
+    const parentCard = actionEl.closest('.mission-card');
 
     if (chip) {
       const rect = chip.getBoundingClientRect();
@@ -960,11 +1302,7 @@ document.addEventListener('click', async (e) => {
       chip.style.transform = 'scale(0.8)';
       setTimeout(() => {
         chip.remove();
-        const parentCard = document.querySelector('.mission-card:has(.mission-pages:empty)');
-        if (parentCard) animateCardOut(parentCard);
-        document.querySelectorAll('.mission-card').forEach(c => {
-          if (c.querySelectorAll('.page-chip[data-action="focus-tab"]').length === 0) animateCardOut(c);
-        });
+        updateCardStats(parentCard);
       }, 200);
     } else if (tabCard) {
       const rect = tabCard.getBoundingClientRect();
@@ -974,16 +1312,20 @@ document.addEventListener('click', async (e) => {
       tabCard.style.transform = 'scale(0.8)';
       setTimeout(() => {
         tabCard.remove();
-        const parentCard = document.querySelector('.mission-card:has(.mission-tabs:empty)');
-        if (parentCard) animateCardOut(parentCard);
-        document.querySelectorAll('.mission-card').forEach(c => {
-          if (c.querySelectorAll('.tab-card').length === 0) animateCardOut(c);
-        });
+        updateCardStats(parentCard);
+      }, 200);
+    } else if (smallThumbnailTab) {
+      const rect = smallThumbnailTab.getBoundingClientRect();
+      shootConfetti(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      smallThumbnailTab.style.transition = 'opacity 0.2s, transform 0.2s';
+      smallThumbnailTab.style.opacity = '0';
+      smallThumbnailTab.style.transform = 'scale(0.8)';
+      setTimeout(() => {
+        smallThumbnailTab.remove();
+        updateCardStats(parentCard);
       }, 200);
     }
 
-    const statTabs = document.getElementById('statTabs');
-    if (statTabs) statTabs.textContent = openTabs.length;
     showToast('Tab closed');
     return;
   }
@@ -1003,11 +1345,34 @@ document.addEventListener('click', async (e) => {
     await fetchOpenTabs();
 
     const chip = actionEl.closest('.page-chip');
+    const tabCard = actionEl.closest('.tab-card');
+    const smallThumbnailTab = actionEl.closest('.small-thumbnail-tab');
+    const parentCard = actionEl.closest('.mission-card');
+    
     if (chip) {
       chip.style.transition = 'opacity 0.2s, transform 0.2s';
       chip.style.opacity = '0';
       chip.style.transform = 'scale(0.8)';
-      setTimeout(() => chip.remove(), 200);
+      setTimeout(() => {
+        chip.remove();
+        updateCardStats(parentCard);
+      }, 200);
+    } else if (tabCard) {
+      tabCard.style.transition = 'opacity 0.2s, transform 0.2s';
+      tabCard.style.opacity = '0';
+      tabCard.style.transform = 'scale(0.8)';
+      setTimeout(() => {
+        tabCard.remove();
+        updateCardStats(parentCard);
+      }, 200);
+    } else if (smallThumbnailTab) {
+      smallThumbnailTab.style.transition = 'opacity 0.2s, transform 0.2s';
+      smallThumbnailTab.style.opacity = '0';
+      smallThumbnailTab.style.transform = 'scale(0.8)';
+      setTimeout(() => {
+        smallThumbnailTab.remove();
+        updateCardStats(parentCard);
+      }, 200);
     }
 
     showToast('Saved for later');
@@ -1050,7 +1415,10 @@ document.addEventListener('click', async (e) => {
     if (useExact) { await closeTabsExact(urls); }
     else { await closeTabsByUrls(urls); }
 
-    if (card) { playCloseSound(); animateCardOut(card); }
+    if (card) { 
+      playCloseSound(); 
+      animateCardOut(card); 
+    }
 
     const idx = domainGroups.indexOf(group);
     if (idx !== -1) domainGroups.splice(idx, 1);
@@ -1058,8 +1426,7 @@ document.addEventListener('click', async (e) => {
     const groupLabel = group.domain === '__landing-pages__' ? 'Homepages' : (group.label || friendlyDomain(group.domain));
     showToast(`Closed ${urls.length} tab${urls.length !== 1 ? 's' : ''} from ${groupLabel}`);
 
-    const statTabs = document.getElementById('statTabs');
-    if (statTabs) statTabs.textContent = openTabs.length;
+    updateTotalStats();
     return;
   }
 
@@ -1073,24 +1440,25 @@ document.addEventListener('click', async (e) => {
 
     actionEl.style.transition = 'opacity 0.2s';
     actionEl.style.opacity = '0';
-    setTimeout(() => actionEl.remove(), 200);
+    
+    setTimeout(() => {
+      actionEl.remove();
+      if (card) {
+        card.querySelectorAll('.chip-dupe-badge').forEach(b => {
+          b.remove();
+        });
+        card.querySelectorAll('.open-tabs-badge').forEach(badge => {
+          if (badge.textContent.includes('duplicate')) {
+            badge.remove();
+          }
+        });
+        card.classList.remove('has-amber-bar');
+        card.classList.add('has-neutral-bar');
+        // 更新卡片统计
+        updateCardStats(card);
+      }
+    }, 200);
 
-    if (card) {
-      card.querySelectorAll('.chip-dupe-badge').forEach(b => {
-        b.style.transition = 'opacity 0.2s';
-        b.style.opacity = '0';
-        setTimeout(() => b.remove(), 200);
-      });
-      card.querySelectorAll('.open-tabs-badge').forEach(badge => {
-        if (badge.textContent.includes('duplicate')) {
-          badge.style.transition = 'opacity 0.2s';
-          badge.style.opacity = '0';
-          setTimeout(() => badge.remove(), 200);
-        }
-      });
-      card.classList.remove('has-amber-bar');
-      card.classList.add('has-neutral-bar');
-    }
     showToast('Closed duplicates, kept one copy each');
     return;
   }
@@ -1107,6 +1475,7 @@ document.addEventListener('click', async (e) => {
       );
       animateCardOut(c);
     });
+    updateTotalStats();
     showToast('All tabs closed. Fresh start.');
     return;
   }
@@ -1145,6 +1514,61 @@ document.addEventListener('input', async (e) => {
 
 
 /* ----------------------------------------------------------------
+   Thumbnail tooltip smart positioning
+   ---------------------------------------------------------------- */
+function setupTooltipPositioning() {
+  document.addEventListener('mouseover', (e) => {
+    const tab = e.target.closest('.small-thumbnail-tab');
+    if (!tab) return;
+    
+    const tooltip = tab.querySelector('.thumbnail-tooltip');
+    if (!tooltip) return;
+    
+    // Reset position class first
+    tooltip.classList.remove('tooltip-bottom');
+    
+    // Check if tooltip would go off the top of the viewport
+    const tabRect = tab.getBoundingClientRect();
+    const tooltipHeight = 170; // Approximate height including margin
+    
+    if (tabRect.top - tooltipHeight < 10) {
+      tooltip.classList.add('tooltip-bottom');
+    }
+  });
+}
+
+/* ----------------------------------------------------------------
    INITIALIZE
    ---------------------------------------------------------------- */
 renderDashboard();
+setupTooltipPositioning();
+
+/* ----------------------------------------------------------------
+   时间显示自动刷新定时器
+   ---------------------------------------------------------------- */
+function refreshTimeLabels() {
+  const tabCards = document.querySelectorAll('.tab-card');
+  const smallThumbnailTabs = document.querySelectorAll('.small-thumbnail-tab');
+  
+  tabCards.forEach(card => {
+    const tabId = card.dataset.tabId;
+    if (!tabId) return;
+    
+    const meta = tabMetaCache[parseInt(tabId)] || {};
+    if (!meta.lastInactiveTime) return;
+    
+    const timeLabel = card.querySelector('.tab-time-label');
+    if (timeLabel) {
+      timeLabel.textContent = formatInactiveTime(meta.lastInactiveTime);
+    }
+    
+    const oldAgingLevel = card.className.match(/aging-level-(\d)/);
+    if (oldAgingLevel) {
+      card.classList.remove(`aging-level-${oldAgingLevel[1]}`);
+    }
+    const newAgingLevel = getAgingLevel(meta.lastInactiveTime);
+    card.classList.add(`aging-level-${newAgingLevel}`);
+  });
+}
+
+setInterval(refreshTimeLabels, 60000);
