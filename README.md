@@ -1,28 +1,19 @@
-# Tab Out
+# Tab Helper
 
-**Keep tabs on your tabs.**
+Keep tabs on your tabs.
 
-Tab Out is a Chrome extension that replaces your new tab page with a dashboard of everything you have open. Tabs are grouped by domain, with homepages (Gmail, X, LinkedIn, etc.) pulled into their own group. Close tabs with a satisfying swoosh + confetti.
+Tab Helper is a Chrome extension that replaces your new tab page with a dashboard of everything you have open. Tabs are grouped by domain, sorted by time, with page screenshots, and browsing time distribution stats. Close tabs with a satisfying swoosh + confetti.
 
 No server. No account. No external API calls. Just a Chrome extension.
-
----
-
-## Install with a coding agent
-
-Send your coding agent (Claude Code, Codex, etc.) this repo and say **"install this"**:
-
-```
-https://github.com/zarazhangrui/tab-out
-```
-
-The agent will walk you through it. Takes about 1 minute.
 
 ---
 
 ## Features
 
 - **See all your tabs at a glance** on a clean grid, grouped by domain
+- **Time-sorted tabs** &mdash; tabs are ordered by last accessed (newest first)
+- **Page screenshots** &mdash; thumbnails of each tab for quick visual recognition
+- **Browsing time distribution** &mdash; colorful progress bar showing where you spent your time today
 - **Homepages group** pulls Gmail inbox, X home, YouTube, LinkedIn, GitHub homepages into one card
 - **Close tabs with style** with swoosh sound + confetti burst
 - **Duplicate detection** flags when you have the same page open twice, with one-click cleanup
@@ -40,7 +31,7 @@ The agent will walk you through it. Takes about 1 minute.
 **1. Clone the repo**
 
 ```bash
-git clone https://github.com/zarazhangrui/tab-out.git
+git clone https://github.com/yieio/tab-helper.git
 ```
 
 **2. Load the Chrome extension**
@@ -52,7 +43,7 @@ git clone https://github.com/zarazhangrui/tab-out.git
 
 **3. Open a new tab**
 
-You'll see Tab Out.
+You'll see Tab Helper.
 
 ---
 
@@ -60,14 +51,15 @@ You'll see Tab Out.
 
 ```
 You open a new tab
-  -> Tab Out shows your open tabs grouped by domain
-  -> Homepages (Gmail, X, etc.) get their own group at the top
+  -> Tab Helper shows your open tabs grouped by domain, sorted by time
+  -> Screenshots appear for recently visited tabs
+  -> Time distribution bar shows your browsing stats for today
   -> Click any tab title to jump to it
   -> Close groups you're done with (swoosh + confetti)
   -> Save tabs for later before closing them
 ```
 
-Everything runs inside the Chrome extension. No external server, no API calls, no data sent anywhere. Saved tabs are stored in `chrome.storage.local`.
+Everything runs inside the Chrome extension. No external server, no API calls, no data sent anywhere. Saved tabs and time stats are stored in `chrome.storage.local`.
 
 ---
 
@@ -79,6 +71,8 @@ Everything runs inside the Chrome extension. No external server, no API calls, n
 | Storage | chrome.storage.local |
 | Sound | Web Audio API (synthesized, no files) |
 | Animations | CSS transitions + JS confetti particles |
+| Screenshots | chrome.tabs.captureVisibleTab |
+| Time tracking | Chrome idle API + background service worker |
 
 ---
 
@@ -88,4 +82,4 @@ MIT
 
 ---
 
-Built by [Zara](https://x.com/zarazhangrui)
+Built by [Yieio](https://x.com/yieioo) based on Tab Out by [Zara](https://x.com/zarazhangrui)
